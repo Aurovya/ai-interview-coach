@@ -5,6 +5,7 @@ import { ChatWindow } from './components/ChatWindow'
 import { HistoryPage } from './components/HistoryPage'
 import { StatsPage } from './components/StatsPage'
 import { ReviewPage } from './components/ReviewPage'
+import { BillingPage } from './components/BillingPage'
 import { LoginPage } from './components/LoginPage'
 import { HomePage } from './components/HomePage'
 import { useWebSocket } from './hooks/useWebSocket'
@@ -51,6 +52,8 @@ export default function App() {
         <StatsPage onNavigate={setView} />
       ) : view === 'review' ? (
         <ReviewPage onNavigate={setView} />
+      ) : view === 'billing' ? (
+        <BillingPage />
       ) : (
         <ChatWindow wsRef={wsRef} />
       )}

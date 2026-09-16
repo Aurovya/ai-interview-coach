@@ -28,13 +28,17 @@ MirrorAgent 根据岗位 JD、候选人简历和个人题库，自动完成岗�
 - **可插拔技能系统**：内置快速测验、概念精讲、项目亮点提炼和技术对比四种多轮 Skill。
 - **离线 RAG 评估**：支持 Recall@10、Recall@20、MRR 以及忠实度、相关性、完整性评估。
 - **学习资源推荐**：复习规划 Agent 可按需调用 GitHub 搜索工具推荐真实项目。
+- **模型用量治理**：统一采集真实 Token、耗时和可配置费用，提供单用户汇总接口与每日面试额度。
+- **商业化基础**：提供套餐、订单、钱包、额度流水、人工核销和模拟支付接口，支付渠道可在现有订单模型上扩展。
 
 ## 工程验证
 
-- `mvn test`：23/23 通过，0 failures，0 errors。
+- `mvn test`：31/31 通过，0 failures，0 errors。
+- ChatModel Observation 统一记录每次调用的真实 Token、耗时、模型和可配置费用；单用户汇总接口：`GET /api/usage/summary?days=30`。
 - Redis 一致性测试：6/6 通过。
 - 前端 Vitest：4/4 通过。
 - Redis 画像缓存使用 2 小时 TTL；写失败时清理陈旧键且不阻断主流程；miss 后回源 MySQL 并回填。
+- MySQL 结构由 Flyway `V1__baseline_schema.sql` 管理，Hibernate 仅执行 `validate`，不再自动改表。
 - RAG 离线评测：50 条人工标注集 Recall@10=0.7833、Recall@20=0.8567。
 - MRR=1.0 来自当前 50 条小样本，存在过拟合风险，需扩大标注集后复核，不作为主要效果指标。
 - 并发会话使用独立 `LinkedBlockingQueue + 专用线程池`，与图异步节点隔离。
@@ -268,15 +272,34 @@ mvn spring-boot:run -Dspring-boot.run.arguments="eval --execute"
 | `MYSQL_USERNAME` / `MYSQL_PASSWORD` | `mirror_agent` | 后端专用 MySQL 应用账号 |
 | `MYSQL_ROOT_PASSWORD` | `interview` | MySQL root 密码，仅容器初始化使用 |
 | `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` | `minioadmin` | Milvus 对象存储凭据 |
-| `JWT_SECRET` | 开发默认值 | JWT 签名密钥，生产环境必须替换 |
+| `JWT_SECRET` | 无 | JWT 签名密钥，必填且至少 32 字节；使用 `openssl rand -hex 32` 生成 |
+| `CORS_ALLOWED_ORIGINS` | `http://localhost:5173` | 允许访问 REST API 的前端 Origin，多个值用逗号分隔 |
+| `WS_ALLOWED_ORIGINS` | `http://localhost:5173` | 允许建立 WebSocket 的 Origin，多个值用逗号分隔 |
+| `WS_MAX_CONCURRENT_TASKS` / `WS_TASK_QUEUE_CAPACITY` | `16` / `100` | 面试和题库解析的并发任务及排队上限 |
+| `MAX_UPLOAD_BYTES` / `WS_MAX_TEXT_MESSAGE_BYTES` | `10485760` / `16777216` | 上传文件与 WebSocket 文本消息上限 |
+| `LLM_USAGE_TRACKING_ENABLED` | `true` | 是否记录 ChatModel 的真实 Token、耗时和预估费用 |
+| `LLM_INPUT_PRICE_PER_MILLION` / `LLM_OUTPUT_PRICE_PER_MILLION` | `0` | 每百万输入/输出 Token 单价；未填写时预估费用保持 0 |
+| `DAILY_INTERVIEW_LIMIT` | `5` | 单账号每日可开始的面试场次，`0` 表示不限制 |
+| `BILLING_MOCK_PAYMENT_ENABLED` | `false` | 是否开启开发用模拟支付，生产环境必须关闭 |
+| `BILLING_ADMIN_TOKEN` | 无 | 人工核销订单所需的随机管理令牌 |
+| `BILLING_ORDER_EXPIRATION_MINUTES` | `30` | 未支付订单有效期 |
+| `BILLING_PRICE_*_FEN` | 示例价格 | 单场、5 场、20 场面试包的单价，单位为分 |
+| `TZ` | `Asia/Shanghai` | 用量统计和每日额度使用的业务时区 |
 | `GITHUB_TOKEN` | 空 | GitHub 搜索工具 Token，可选 |
 
 ## 安全提示
 
 - 不要提交 `.env`、真实 API Key、GitHub Token 或生产数据库密码。
-- 部署前必须替换 JWT、MySQL 应用账号、MySQL root 和 MinIO 的默认凭据。
-- 当前 Docker Compose 和跨域配置面向本地开发，公网部署前应限制端口和允许来源。
-- 上传文件和 WebSocket 消息需要在生产环境增加更严格的大小、频率与内容校验。
+- 部署前必须替换 JWT、MySQL 应用账号、MySQL root、Redis 和 MinIO 的默认凭据。
+- `docker-compose.yml` 面向本地开发，会暴露调试端口；公网部署应使用 `docker-compose.prod.yml`。
+- 生产环境必须设置 CORS/WebSocket Origin 白名单，并保留 Nginx 登录限流和 WebSocket 连接数限制。
+- 生产环境仍建议增加内容审核、用户级额度、模型成本统计和文件安全扫描。
+
+## 公网部署
+
+单机生产内测推荐使用 `MirrorAgent-java/docker-compose.prod.yml` 和宿主机 Nginx，完整步骤见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。
+
+生产部署会隐藏基础设施端口、启用 Redis 密码、统一 JWT 鉴权，并通过环境变量限制 CORS、WebSocket 来源、上传大小和并发任务数。
 
 ## 开发验证
 

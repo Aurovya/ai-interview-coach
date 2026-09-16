@@ -1,7 +1,7 @@
 import { useChatStore } from '../store/chatStore'
 import { useAuthStore } from '../store/authStore'
 
-export type View = 'home' | 'chat' | 'history' | 'stats' | 'review'
+export type View = 'home' | 'chat' | 'history' | 'stats' | 'review' | 'billing'
 
 interface SidebarProps {
   view: View
@@ -14,6 +14,7 @@ const NAV_ITEMS: { key: View; label: string }[] = [
   { key: 'history', label: '历史会话' },
   { key: 'stats', label: '学习统计' },
   { key: 'review', label: '今日复习' },
+  { key: 'billing', label: '购买套餐' },
 ]
 
 export function Sidebar({ view, onNavigate }: SidebarProps) {

@@ -8,6 +8,7 @@ export function useWebSocket() {
   const handleServerMessage = useChatStore((s) => s.handleServerMessage)
   const setConnected = useChatStore((s) => s.setConnected)
   const token = useAuthStore((s) => s.token)
+  const logout = useAuthStore((s) => s.logout)
 
   useEffect(() => {
     if (!token) {
@@ -20,12 +21,13 @@ export function useWebSocket() {
     const client = new WSClient(
       (msg) => handleServerMessage(msg),
       (connected) => setConnected(connected),
+      logout,
     )
     client.connect(token)
     clientRef.current = client
 
     return () => client.disconnect()
-  }, [handleServerMessage, setConnected, token])
+  }, [handleServerMessage, logout, setConnected, token])
 
   return clientRef
 }

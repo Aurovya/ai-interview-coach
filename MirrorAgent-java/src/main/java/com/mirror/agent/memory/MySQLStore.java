@@ -3,7 +3,6 @@ package com.mirror.agent.memory;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
-import jakarta.annotation.PostConstruct;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import lombok.extern.slf4j.Slf4j;
@@ -36,101 +35,6 @@ public class MySQLStore {
     private JdbcTemplate jdbcTemplate;
 
     private final ObjectMapper objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
-
-    /**
-     * 初始化建表（与 Go 版本一致，自动建表）。
-     * Spring Data JPA 的 ddl-auto 只处理 @Entity 的 users 表；user_profiles / interview_records
-     * 是用原生 SQL 操作的非实体表，必须在此显式建表。
-     * 用 JdbcTemplate 执行 DDL（自带连接、自动提交），避免 @PostConstruct 上 @Transactional
-     * 自调用代理不生效导致的 TransactionRequired 问题。
-     */
-    @PostConstruct
-    public void migrate() {
-        try {
-            jdbcTemplate.execute("""
-                CREATE TABLE IF NOT EXISTS user_profiles (
-                    user_id VARCHAR(128) PRIMARY KEY,
-                    name VARCHAR(256) DEFAULT '',
-                    skill_level JSON,
-                    weak_points JSON,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-            """);
-
-            jdbcTemplate.execute("""
-                CREATE TABLE IF NOT EXISTS interview_records (
-                    id BIGINT AUTO_INCREMENT PRIMARY KEY,
-                    user_id VARCHAR(128) NOT NULL,
-                    session_id VARCHAR(128) NOT NULL UNIQUE,
-                    position VARCHAR(256) DEFAULT '',
-                    overall_score DOUBLE DEFAULT 0,
-                    report_json MEDIUMTEXT,
-                    review_plan_json MEDIUMTEXT,
-                    report_md MEDIUMTEXT,
-                    review_plan_md MEDIUMTEXT,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                    INDEX idx_user_id (user_id),
-                    INDEX idx_session_id (session_id)
-                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-            """);
-
-            jdbcTemplate.execute("""
-                CREATE TABLE IF NOT EXISTS profile_snapshots (
-                    id BIGINT AUTO_INCREMENT PRIMARY KEY,
-                    user_id VARCHAR(128) NOT NULL,
-                    session_id VARCHAR(128) DEFAULT '',
-                    weak_point_count INT DEFAULT 0,
-                    avg_weak_score DOUBLE DEFAULT 0,
-                    weak_points_json MEDIUMTEXT,
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                    INDEX idx_user_id (user_id),
-                    INDEX idx_created (user_id, created_at)
-                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-            """);
-
-            jdbcTemplate.execute("""
-                CREATE TABLE IF NOT EXISTS review_items (
-                    id BIGINT AUTO_INCREMENT PRIMARY KEY,
-                    user_id VARCHAR(128) NOT NULL,
-                    topic VARCHAR(256) NOT NULL,
-                    ease DOUBLE DEFAULT 2.5,
-                    interval_days INT DEFAULT 0,
-                    reps INT DEFAULT 0,
-                    due_date DATETIME,
-                    last_quality INT DEFAULT -1,
-                    status VARCHAR(16) DEFAULT 'active',
-                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-                    UNIQUE KEY uq_user_topic (user_id, topic),
-                    INDEX idx_due (user_id, status, due_date)
-                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-            """);
-
-                        ensureColumn("interview_records", "report_md", "ALTER TABLE interview_records ADD COLUMN report_md MEDIUMTEXT");
-            ensureColumn("interview_records", "review_plan_md", "ALTER TABLE interview_records ADD COLUMN review_plan_md MEDIUMTEXT");
-            ensureColumn("profile_snapshots", "weak_points_json", "ALTER TABLE profile_snapshots ADD COLUMN weak_points_json MEDIUMTEXT");
-
-            log.info("[MySQLStore] 表结构就绪");
-        } catch (Exception e) {
-            log.warn("[MySQLStore] 建表异常（可能已存在）: {}", e.getMessage());
-        }
-    }
-
-    private void ensureColumn(String table, String column, String alterSql) {
-        try {
-            Integer cnt = jdbcTemplate.queryForObject(
-                    "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
-                            + "AND TABLE_NAME = ? AND COLUMN_NAME = ?",
-                    Integer.class, table, column);
-            if (cnt == null || cnt == 0) {
-                jdbcTemplate.execute(alterSql);
-                log.info("[MySQLStore] added column {} on {}", column, table);
-            }
-        } catch (Exception e) {
-            log.warn("[MySQLStore] ensure column {} failed (ignored): {}", column, e.getMessage());
-        }
-    }
 
     @Transactional
     public void saveProfile(UserProfile profile) {

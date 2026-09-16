@@ -147,10 +147,17 @@ MirrorAgent-java/
 cp .env.example .env
 ```
 
-编辑 `.env`，**只需填入第一行的 API Key**，其余保持默认（与 `docker compose.yml` 端口一一对应）：
+编辑 `.env`，至少填写 API Key 和随机 JWT 密钥。其余开发环境值可以保持默认（与 `docker-compose.yml` 端口一一对应）：
 
 ```bash
 DASHSCOPE_API_KEY=sk-你的真实key
+JWT_SECRET=粘贴 openssl rand -hex 32 的输出
+```
+
+生成 JWT 密钥：
+
+```bash
+openssl rand -hex 32
 ```
 
 > 项目已集成 `spring-dotenv`，启动时会**自动读取项目根目录的 `.env` 文件**，无需手动 `export` 或 `source`。`.env` 已在 `.gitignore` 中，不会被提交。
@@ -168,9 +175,17 @@ DASHSCOPE_API_KEY=sk-你的真实key
 | `MYSQL_USERNAME` / `MYSQL_PASSWORD` | ✅ | `mirror_agent` | 后端专用数据库账号 |
 | `MYSQL_ROOT_PASSWORD` / `MYSQL_APP_USER` / `MYSQL_APP_PASSWORD` | | `interview` / `mirror_agent` | 容器初始化配置，需与上方账号同步 |
 | `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` | | `minioadmin` | Milvus 对象存储凭据 |
-| `JWT_SECRET` | | 内置默认值 | JWT 签名密钥（生产环境务必修改） |
-| `GITHUB_TOKEN` | | 空 | GitHub 搜索工具（可选，提高限额） |
+| `JWT_SECRET` | ✅ | — | 至少 32 字节，使用 `openssl rand -hex 32` 生成 |
+| TZ | | Asia/Shanghai | 用量统计和每日额度业务时区 |
+| GITHUB_TOKEN | | 空 | GitHub 搜索工具（可选，提高限额） |
+| `CORS_ALLOWED_ORIGINS` / `WS_ALLOWED_ORIGINS` | | `http://localhost:5173` | 允许访问 API / WebSocket 的前端 Origin |
 | `AUTH_ENABLED` | | `true` | 是否开启登录鉴权 |
+| `LLM_USAGE_TRACKING_ENABLED` | | `true` | 是否记录 ChatModel 的真实 Token、耗时和预估费用 |
+| `LLM_INPUT_PRICE_PER_MILLION` / `LLM_OUTPUT_PRICE_PER_MILLION` | | `0` | 输入/输出每百万 Token 单价，用于估算费用 |
+| `DAILY_INTERVIEW_LIMIT` | | `5` | 单账号每日面试场次，`0` 表示不限制 |
+| `BILLING_MOCK_PAYMENT_ENABLED` | | `false` | 开发模拟支付，生产环境必须关闭 |
+| `BILLING_ADMIN_TOKEN` | | — | 人工核销订单的管理令牌 |
+| `BILLING_PRICE_*_FEN` | | 示例价格 | 面试套餐价格，单位为分 |
 
 ### 第三步：启动基础设施
 

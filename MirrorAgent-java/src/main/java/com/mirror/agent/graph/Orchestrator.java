@@ -12,6 +12,7 @@ import com.mirror.agent.agent.*;
 import com.mirror.agent.memory.*;
 import com.mirror.agent.model.*;
 import com.mirror.agent.rag.*;
+import com.mirror.agent.usage.UsageContext;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
@@ -93,13 +94,13 @@ public class Orchestrator {
         };
 
         StateGraph graph = new StateGraph(keyStrategyFactory)
-                .addNode("jd_analysis", node_async(s -> { jdAnalysis(c); return Map.of(); }))
-                .addNode("resume_match", node_async(s -> { resumeMatch(c); return Map.of(); }))
-                .addNode("question_plan", node_async(s -> { questionPlan(c); return Map.of(); }))
-                .addNode("interview", node_async(s -> { interview(c); return Map.of(); }))
-                .addNode("weak_review", node_async(s -> { weakReview(c); return Map.of(); }))
-                .addNode("evaluation", node_async(s -> { evaluation(c); return Map.of(); }))
-                .addNode("review_plan", node_async(s -> { reviewPlan(c); return Map.of(); }))
+                .addNode("jd_analysis", node_async(s -> runNode(c, () -> jdAnalysis(c))))
+                .addNode("resume_match", node_async(s -> runNode(c, () -> resumeMatch(c))))
+                .addNode("question_plan", node_async(s -> runNode(c, () -> questionPlan(c))))
+                .addNode("interview", node_async(s -> runNode(c, () -> interview(c))))
+                .addNode("weak_review", node_async(s -> runNode(c, () -> weakReview(c))))
+                .addNode("evaluation", node_async(s -> runNode(c, () -> evaluation(c))))
+                .addNode("review_plan", node_async(s -> runNode(c, () -> reviewPlan(c))))
                 .addEdge(START, "jd_analysis")
                 .addEdge("jd_analysis", "resume_match")
                 .addEdge("resume_match", "question_plan")
@@ -118,6 +119,12 @@ public class Orchestrator {
         return c.session;
     }
 
+    private Map<String, Object> runNode(Ctx context, Runnable action) {
+        return UsageContext.callAs(context.userID, () -> {
+            action.run();
+            return Map.of();
+        });
+    }
     // ============================================================
     // 各阶段节点（读写 Ctx，调回调推送前端）
     // ============================================================

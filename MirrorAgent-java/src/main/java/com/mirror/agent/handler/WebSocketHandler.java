@@ -4,12 +4,17 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.mirror.agent.agent.*;
 import com.mirror.agent.auth.JwtService;
+import com.mirror.agent.config.AppConfig;
 import com.mirror.agent.graph.*;
 import com.mirror.agent.loader.*;
 import com.mirror.agent.memory.*;
 import com.mirror.agent.model.*;
 import com.mirror.agent.rag.*;
 import com.mirror.agent.skill.*;
+import com.mirror.agent.billing.InterviewAccess;
+import com.mirror.agent.usage.UsageContext;
+import com.mirror.agent.billing.InterviewAccessService;
+import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.stereotype.Component;
@@ -50,21 +55,20 @@ public class WebSocketHandler extends TextWebSocketHandler {
     private final ChatModel chatModel;
     private final JDAnalyzer jdAnalyzer;
     private final ResumeMatcher resumeMatcher;
+    private final InterviewAccessService interviewAccessService;
+    private final boolean authEnabled;
+    private final long webSocketAuthTimeoutMs;
+    private final long maxUploadBytes;
+    private static final String DISCONNECTED_ANSWER = "__WS_DISCONNECTED__";
 
     /** session 管理 */
     private final Map<String, WSSession> sessions = new ConcurrentHashMap<>();
 
     /**
-     * 异步任务线程池（面试流程 / 题库上传），独立于 ForkJoinPool.commonPool。
-     * 面试流程内部用 Spring AI Alibaba Graph 编排，graph 的 node_async 节点会提交到 commonPool 执行；
-     * 若再用 commonPool 跑 runInterview 并阻塞等待节点（interview 节点还会阻塞等用户回答），
-     * 会与节点执行互相抢占 commonPool 线程，导致线程饥饿 / 死锁。故面试走独立可扩展线程池。
+     * 面试 / 题库上传使用独立的有界线程池，避免公网高并发时无限创建线程导致 OOM。
      */
-    private final ExecutorService asyncExecutor = Executors.newCachedThreadPool(r -> {
-        Thread t = new Thread(r, "interview-async-worker");
-        t.setDaemon(true);
-        return t;
-    });
+    private final ExecutorService asyncExecutor;
+    private final ScheduledExecutorService authTimeoutExecutor;
 
     public WebSocketHandler(Orchestrator orchestrator, ChatAgent chatAgent,
                             IntentRouter intentRouter, SkillRegistry skillRegistry,
@@ -72,7 +76,8 @@ public class WebSocketHandler extends TextWebSocketHandler {
                             WebLoader webLoader, MilvusStore milvusStore,
                             BM25Manager bm25Manager, RedisStore redisStore,
                             JwtService jwtService, ChatModel chatModel,
-                            JDAnalyzer jdAnalyzer, ResumeMatcher resumeMatcher) {
+                            JDAnalyzer jdAnalyzer, ResumeMatcher resumeMatcher,
+                            InterviewAccessService interviewAccessService, AppConfig appConfig) {
         this.orchestrator = orchestrator;
         this.chatAgent = chatAgent;
         this.intentRouter = intentRouter;
@@ -87,6 +92,38 @@ public class WebSocketHandler extends TextWebSocketHandler {
         this.chatModel = chatModel;
         this.jdAnalyzer = jdAnalyzer;
         this.resumeMatcher = resumeMatcher;
+        this.interviewAccessService = interviewAccessService;
+        this.authEnabled = appConfig.getAuth().isEnabled();
+        this.webSocketAuthTimeoutMs = appConfig.getSecurity().getWebSocketAuthTimeoutMs();
+        this.maxUploadBytes = appConfig.getSecurity().getMaxUploadBytes();
+
+        int maxConcurrentTasks = Math.max(1, appConfig.getSecurity().getMaxConcurrentTasks());
+        int queueCapacity = Math.max(1, appConfig.getSecurity().getTaskQueueCapacity());
+        ThreadFactory workerFactory = runnable -> {
+            Thread thread = new Thread(runnable, "interview-async-worker");
+            thread.setDaemon(true);
+            return thread;
+        };
+        this.asyncExecutor = new ThreadPoolExecutor(
+                maxConcurrentTasks,
+                maxConcurrentTasks,
+                60L,
+                TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(queueCapacity),
+                workerFactory,
+                new ThreadPoolExecutor.AbortPolicy()
+        );
+        this.authTimeoutExecutor = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "ws-auth-timeout");
+            thread.setDaemon(true);
+            return thread;
+        });
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        authTimeoutExecutor.shutdownNow();
+        asyncExecutor.shutdownNow();
     }
 
     /** WebSocket 会话状态 */
@@ -98,46 +135,48 @@ public class WebSocketHandler extends TextWebSocketHandler {
         SkillState skillState;
         BlockingQueue<String> answerCh = new LinkedBlockingQueue<>();
         volatile boolean interviewRunning = false;
+        volatile boolean authenticated = false;
+        ScheduledFuture<?> authTimeout;
     }
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
-        // 从 URI query 解析 token
-        String query = session.getUri() != null ? session.getUri().getQuery() : "";
-        String token = "";
-        if (query != null) {
-            for (String param : query.split("&")) {
-                if (param.startsWith("token=")) {
-                    token = param.substring(6);
-                    break;
-                }
-            }
-        }
-
-        String userID = "anonymous";
-        if (!token.isEmpty()) {
-            try {
-                userID = jwtService.validateToken(token);
-            } catch (Exception e) {
-                log.warn("[WS] token 验证失败: {}", e.getMessage());
-            }
-        }
-
         WSSession ws = new WSSession();
         ws.conn = session;
-        ws.userID = userID;
+        ws.authenticated = !authEnabled;
+        ws.userID = authEnabled ? null : "anonymous";
         sessions.put(session.getId(), ws);
 
-        log.info("[WS] 用户 {} 已连接 (sessionId={})", userID, session.getId());
-        sendServerMsg(session, ServerMsg.builder().type("connected").content("连接成功").build());
+        if (authEnabled) {
+            if (webSocketAuthTimeoutMs > 0) {
+                ws.authTimeout = authTimeoutExecutor.schedule(() -> {
+                    sendServerMsg(session, ServerMsg.builder()
+                            .type("error")
+                            .message("连接认证超时，请重新登录")
+                            .build());
+                    closeSession(session, CloseStatus.POLICY_VIOLATION, "认证超时");
+                }, webSocketAuthTimeoutMs, TimeUnit.MILLISECONDS);
+            }
+            log.info("[WS] 连接建立，等待认证 (sessionId={})", session.getId());
+        } else {
+            log.info("[WS] 匿名连接建立 (sessionId={})", session.getId());
+            sendServerMsg(session, ServerMsg.builder().type("connected").content("连接成功").build());
+        }
     }
 
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
-        sessions.remove(session.getId());
+        WSSession removed = sessions.remove(session.getId());
+        if (removed != null) {
+            if (removed.authTimeout != null) {
+                removed.authTimeout.cancel(false);
+            }
+            if (removed.interviewRunning) {
+                removed.answerCh.offer(DISCONNECTED_ANSWER);
+            }
+        }
         log.info("[WS] 连接关闭 (sessionId={})", session.getId());
     }
-
     @Override
     protected void handleTextMessage(WebSocketSession session, TextMessage message) {
         WSSession ws = sessions.get(session.getId());
@@ -145,8 +184,22 @@ public class WebSocketHandler extends TextWebSocketHandler {
 
         try {
             ClientMsg msg = objectMapper.readValue(message.getPayload(), ClientMsg.class);
+            String type = msg.getType() != null ? msg.getType() : "";
 
-            switch (msg.getType() != null ? msg.getType() : "") {
+            if ("auth".equals(type)) {
+                handleAuth(ws, msg);
+                return;
+            }
+
+            if (!ws.authenticated) {
+                sendServerMsg(ws.conn, ServerMsg.builder()
+                        .type("error")
+                        .message("请先完成登录认证")
+                        .build());
+                return;
+            }
+
+            switch (type) {
                 case "chat" -> handleChat(ws, msg);
                 case "start_interview" -> handleStartInterview(ws, msg);
                 case "match_check" -> handleMatchCheck(ws, msg);
@@ -160,10 +213,79 @@ public class WebSocketHandler extends TextWebSocketHandler {
             }
         } catch (Exception e) {
             log.error("[WS] 处理消息异常: {}", e.getMessage(), e);
-            sendServerMsg(session, ServerMsg.builder().type("error").message("处理消息异常: " + e.getMessage()).build());
+            sendServerMsg(session, ServerMsg.builder().type("error").message("处理消息失败，请稍后重试").build());
+        } finally {
+            UsageContext.clear();
         }
     }
 
+    private boolean enqueueTask(WSSession ws, Runnable task) {
+        try {
+            asyncExecutor.execute(() -> UsageContext.runAs(ws.userID, task));
+            return true;
+        } catch (RejectedExecutionException e) {
+            ws.interviewRunning = false;
+            sendServerMsg(ws.conn, ServerMsg.builder()
+                    .type("error")
+                    .message("当前请求较多，请稍后重试")
+                    .build());
+            return false;
+        }
+    }
+    private void handleAuth(WSSession ws, ClientMsg msg) {
+        if (!authEnabled) {
+            ws.authenticated = true;
+            ws.userID = "anonymous";
+            sendServerMsg(ws.conn, ServerMsg.builder().type("connected").content("连接成功").build());
+            return;
+        }
+        if (ws.authenticated) {
+            sendServerMsg(ws.conn, ServerMsg.builder().type("connected").content("认证成功").build());
+            return;
+        }
+
+        String token = msg.getContent() == null ? "" : msg.getContent().trim();
+        if (token.isEmpty() || token.length() > 4096) {
+            sendServerMsg(ws.conn, ServerMsg.builder()
+                    .type("error")
+                    .message("登录状态无效，请重新登录")
+                    .build());
+            closeSession(ws.conn, CloseStatus.POLICY_VIOLATION, "认证失败");
+            return;
+        }
+
+        try {
+            String username = jwtService.validateToken(token);
+            ws.userID = username;
+            ws.authenticated = true;
+            if (ws.authTimeout != null) {
+                ws.authTimeout.cancel(false);
+                ws.authTimeout = null;
+            }
+            log.info("[WS] 用户 {} 认证成功 (sessionId={})", username, ws.conn.getId());
+            sendServerMsg(ws.conn, ServerMsg.builder()
+                    .type("connected")
+                    .content("认证成功")
+                    .build());
+        } catch (Exception e) {
+            log.warn("[WS] token 验证失败: {}", e.getMessage());
+            sendServerMsg(ws.conn, ServerMsg.builder()
+                    .type("error")
+                    .message("登录已过期，请重新登录")
+                    .build());
+            closeSession(ws.conn, CloseStatus.POLICY_VIOLATION, "认证失败");
+        }
+    }
+
+    private void closeSession(WebSocketSession session, CloseStatus status, String reason) {
+        try {
+            if (session.isOpen()) {
+                session.close(status.withReason(reason));
+            }
+        } catch (Exception e) {
+            log.debug("[WS] 关闭连接失败: {}", e.getMessage());
+        }
+    }
     /**
      * 聊天消息处理：3 级优先级
      * 1. 已激活的 Skill 继续处理
@@ -247,6 +369,15 @@ public class WebSocketHandler extends TextWebSocketHandler {
             return;
         }
 
+        InterviewAccess access = interviewAccessService.tryAcquire(ws.userID);
+        if (!access.allowed()) {
+            sendServerMsg(ws.conn, ServerMsg.builder()
+                    .type("error")
+                    .message(access.message())
+                    .build());
+            return;
+        }
+
         // 解析 JD / 简历输入：支持 [FILE:] 文件、URL 抓取、纯文本（与 Go resolveInput 一致）
         jdText = resolveInput(jdText);
         resumeText = resolveInput(resumeText);
@@ -256,7 +387,7 @@ public class WebSocketHandler extends TextWebSocketHandler {
 
         String finalJdText = jdText;
         String finalResumeText = resumeText;
-        asyncExecutor.execute(() -> {
+        boolean queued = enqueueTask(ws, () -> {
             try {
                 InterviewCallbacks callbacks = new InterviewCallbacks() {
                     @Override
@@ -297,6 +428,9 @@ public class WebSocketHandler extends TextWebSocketHandler {
                     @Override
                     public String getUserAnswer() throws InterruptedException, UserQuitException {
                         String answer = ws.answerCh.take();
+                        if (DISCONNECTED_ANSWER.equals(answer)) {
+                            throw new UserQuitException();
+                        }
                         if ("/quit".equals(answer) || "/exit".equals(answer)
                                 || "退出".equals(answer) || "结束面试".equals(answer)) {
                             throw new UserQuitException();
@@ -316,6 +450,9 @@ public class WebSocketHandler extends TextWebSocketHandler {
                 ws.interviewRunning = false;
             }
         });
+        if (!queued) {
+            interviewAccessService.release(ws.userID, access);
+        }
     }
 
     /**
@@ -333,15 +470,27 @@ public class WebSocketHandler extends TextWebSocketHandler {
      * 上传题库
      */
     private void handleUploadQuestions(WSSession ws, ClientMsg msg) {
-        String filename = msg.getFilename();
+        String filename = msg.getFilename() == null ? "" : msg.getFilename().trim();
         String base64Data = msg.getData();
 
-        if (filename == null || filename.isEmpty() || base64Data == null || base64Data.isEmpty()) {
+        if (filename.isEmpty() || base64Data == null || base64Data.isEmpty()) {
             sendServerMsg(ws.conn, ServerMsg.builder().type("error").message("文件名和数据不能为空").build());
             return;
         }
+        String lowerName = filename.toLowerCase(Locale.ROOT);
+        if (filename.length() > 255
+                || !(lowerName.endsWith(".pdf") || lowerName.endsWith(".docx")
+                || lowerName.endsWith(".txt") || lowerName.endsWith(".md"))) {
+            sendServerMsg(ws.conn, ServerMsg.builder().type("error").message("仅支持 PDF、DOCX、TXT、Markdown 文件").build());
+            return;
+        }
+        long maxEncodedChars = ((maxUploadBytes + 2) / 3) * 4;
+        if (base64Data.length() > maxEncodedChars) {
+            sendServerMsg(ws.conn, ServerMsg.builder().type("error").message("文件大小超过限制").build());
+            return;
+        }
 
-        asyncExecutor.execute(() -> {
+        enqueueTask(ws, () -> {
             try {
                 // SHA256 去重检查
                 String hash = sha256(base64Data);
@@ -504,7 +653,7 @@ public class WebSocketHandler extends TextWebSocketHandler {
             sendServerMsg(ws.conn, ServerMsg.builder().type("error").message("请同时提供意向 JD 与简历后再生成匹配报告").build());
             return;
         }
-        asyncExecutor.submit(() -> {
+        enqueueTask(ws, () -> {
             try {
                 sendServerMsg(ws.conn, ServerMsg.builder().type("stage_change")
                         .stage("match_check").message("正在分析 JD 与简历，生成匹配报告...").build());
@@ -515,7 +664,7 @@ public class WebSocketHandler extends TextWebSocketHandler {
                 sendServerMsg(ws.conn, ServerMsg.builder().type("match_report").content(buildMatchReport(jd, r)).build());
             } catch (Exception e) {
                 log.warn("[WS] 匹配自检失败: {}", e.getMessage());
-                sendServerMsg(ws.conn, ServerMsg.builder().type("error").message("匹配报告生成失败: " + e.getMessage()).build());
+                sendServerMsg(ws.conn, ServerMsg.builder().type("error").message("匹配报告生成失败，请稍后重试").build());
             }
         });
     }

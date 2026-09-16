@@ -79,6 +79,7 @@ flowchart LR
 - 写路径：先 MySQL 后 Redis；Redis 写失败不影响主流程，并尽力删除陈旧缓存。
 - 读路径：先 Redis，miss 后回源 MySQL，并带 TTL 回填。
 - 一致性边界：采用有界弱一致，不宣称强一致。
+- 数据库结构由 Flyway 版本化迁移管理，Hibernate 使用 `ddl-auto=validate`，避免生产环境隐式改表。
 
 ## 7. 并发与实时交互
 
@@ -88,8 +89,24 @@ flowchart LR
 
 ## 8. 质量保障
 
-- 后端测试：`23/23` 通过。
+- 后端测试：`31/31` 通过。
 - Redis 一致性测试：`6/6` 通过。
 - 50 条离线标注集：Recall@10 `0.7833`、Recall@20 `0.8567`。
 - MRR `1.0` 仅在 50 条样本上成立，当前标记为过拟合风险，待扩充数据集。
 - GitHub Actions 在 push 和 pull request 时自动执行后端测试。
+
+## 9. 用量、费用与限额
+
+- Spring AI `ChatModelObservationContext` 统一采集每次模型调用的真实 Prompt/Completion Token、总耗时和模型名。
+- 面试图节点、WebSocket 同步消息和异步任务通过 `UsageContext` 传递用户归属。
+- 每次模型调用量写入 `llm_usage_records`；写入失败不会阻断主流程。
+- `GET /api/usage/summary?days=30` 返回当前用户的调用次数、Token、耗时和预估费用。
+- 输入/输出 Token 单价通过环境变量配置；默认值为 0，此时只统计 Token，不伪造费用结果。
+- Redis 原子计数限制单账号每日面试场次，避免异常账号持续消耗模型额度。
+
+## 10. 商业化基础
+
+- 套餐、订单、钱包和额度流水持久化在 MySQL，金额统一使用分。
+- 免费额度用完后原子扣减付费面试次数，任务入队失败时自动退款。
+- 人工核销和开发模拟支付复用幂等订单入账逻辑。
+- 接入微信支付或支付宝时只需增加支付创建和验签回调。

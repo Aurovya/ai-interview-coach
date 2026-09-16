@@ -73,6 +73,7 @@ services:
   mysql:
     image: docker.m.daocloud.io/library/mysql:8.0
     environment:
+      TZ: ${TZ:-Asia/Shanghai}
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-interview}
       MYSQL_DATABASE: mirror_agent
       MYSQL_USER: ${MYSQL_APP_USER:-mirror_agent}
@@ -104,6 +105,7 @@ services:
       milvus:
         condition: service_healthy
     environment:
+      TZ: ${TZ:-Asia/Shanghai}
       DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
       LLM_MODEL: ${LLM_MODEL:-qwen-plus}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-v3}

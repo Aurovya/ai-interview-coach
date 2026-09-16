@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { fetchProfileSummary } from '../api/profile'
+import { fetchUsageSummary, type UsageSummary } from '../api/usage'
 import type { ProfileSummary } from '../api/profile'
 import type { HistoryItem } from '../api/history'
 import { fetchToday } from '../api/review'
@@ -17,6 +18,12 @@ function fmtDay(iso: string): string {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso
   return d.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })
+}
+
+function fmtCompact(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
+  return String(n)
 }
 
 /** 清洗主题文本里的 HTML 实体与换行标签 */
@@ -213,6 +220,7 @@ export function StatsPage({ onNavigate }: { onNavigate?: (view: 'review') => voi
   const [todayCount, setTodayCount] = useState(0)
   const [refreshing, setRefreshing] = useState(false)
   const [reviews, setReviews] = useState<RecordReview[]>([])
+  const [usage, setUsage] = useState<UsageSummary | null>(null)
 
   const load = useCallback(async () => {
     if (!token) return
@@ -225,6 +233,9 @@ export function StatsPage({ onNavigate }: { onNavigate?: (view: 'review') => voi
       try {
         setReviews(await fetchQuestionReviews(token))
       } catch { /* 逐题汇总失败不影响主统计 */ }
+      try {
+        setUsage(await fetchUsageSummary(token))
+      } catch { /* 用量汇总失败不影响主统计 */ }
     } catch (e) {
       const err = e as Error & { status?: number }
       if (err.status === 401) { logout(); return }
@@ -281,7 +292,7 @@ export function StatsPage({ onNavigate }: { onNavigate?: (view: 'review') => voi
 
   const handleExport = () => {
     if (!data) return
-    const payload = { exportedAt: new Date().toISOString(), summary: data }
+    const payload = { exportedAt: new Date().toISOString(), summary: data, usage }
     download(`学习统计-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(payload, null, 2), 'application/json')
   }
 
@@ -368,6 +379,23 @@ export function StatsPage({ onNavigate }: { onNavigate?: (view: 'review') => voi
                 sub={data.interviewCount > 1 ? '最近一次 vs 最早一次' : undefined}
               />
             </div>
+
+            {usage && usage.callCount > 0 && (
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-5">
+                <Card label="模型调用" value={String(usage.callCount)} sub="近 30 天" />
+                <Card
+                  label="Token 用量"
+                  value={fmtCompact(usage.totalTokens)}
+                  sub={`输入 ${fmtCompact(usage.promptTokens)} / 输出 ${fmtCompact(usage.completionTokens)}`}
+                />
+                <Card label="平均耗时" value={`${Math.round(usage.averageDurationMs)} ms`} sub="单次模型调用" />
+                <Card
+                  label="预估费用"
+                  value={usage.estimatedCost > 0 ? `¥${usage.estimatedCost.toFixed(4)}` : '未配置'}
+                  sub={usage.estimatedCost > 0 ? '按当前配置单价估算' : '填写 Token 单价后可计算'}
+                />
+              </div>
+            )}
 
             {todayCount > 0 && (
               <button

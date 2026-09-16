@@ -64,6 +64,8 @@ jobs:
       - uses: actions/checkout@v5
       - name: Validate infrastructure Compose
         run: docker compose -f MirrorAgent-java/docker-compose.yml config --quiet
+      - name: Validate production Compose
+        run: docker compose --env-file MirrorAgent-java/.env.production.example -f MirrorAgent-java/docker-compose.prod.yml --profile app config --quiet
 
   container-images:
     name: ${{ matrix.name }} Docker image

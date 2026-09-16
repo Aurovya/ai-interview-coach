@@ -1,5 +1,6 @@
 // 客户端发送的消息
 export type ClientMessage =
+  | { type: 'auth'; content: string }
   | { type: 'chat'; content: string }
   | { type: 'start_interview'; jd: string; resume: string }
   | { type: 'match_check'; jd: string; resume: string }
@@ -28,6 +29,7 @@ export interface RAGEvaluation {
 
 // 服务端推送的消息
 export type ServerMessage =
+  | { type: 'connected'; content: string }
   | { type: 'chat_reply'; content: string }
   | { type: 'match_report'; content: string }
   | { type: 'token'; content: string }

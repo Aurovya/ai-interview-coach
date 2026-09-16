@@ -25,12 +25,21 @@ public class JwtService {
     private final UserRepository userRepository;
 
     public JwtService(AppConfig appConfig, PasswordEncoder passwordEncoder, UserRepository userRepository) {
-        // 确保密钥至少 32 字节（HMAC-SHA256 要求）
         String secret = appConfig.getJwt().getSecret();
-        if (secret.length() < 32) {
-            secret = secret + "0".repeat(32 - secret.length());
+        if (secret == null || secret.isBlank()) {
+            throw new IllegalStateException("JWT_SECRET 未配置");
         }
-        this.secretKey = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
+
+        byte[] secretBytes = secret.getBytes(StandardCharsets.UTF_8);
+        if (secretBytes.length < 32) {
+            if (appConfig.getAuth().isEnabled()) {
+                throw new IllegalStateException("JWT_SECRET 至少需要 32 字节，请使用 openssl rand -hex 32 生成");
+            }
+            String padded = secret + "0".repeat(32 - secretBytes.length);
+            secretBytes = padded.getBytes(StandardCharsets.UTF_8);
+        }
+
+        this.secretKey = Keys.hmacShaKeyFor(secretBytes);
         this.expiration = appConfig.getJwt().getExpiration();
         this.passwordEncoder = passwordEncoder;
         this.userRepository = userRepository;
@@ -41,7 +50,7 @@ public class JwtService {
      */
     public String register(String username, String password) {
         if (userRepository.existsByUsername(username)) {
-            throw new RuntimeException("用户名已存在");
+            throw new IllegalArgumentException("用户名已存在");
         }
 
         UserEntity user = UserEntity.builder()
@@ -59,10 +68,10 @@ public class JwtService {
      */
     public String login(String username, String password) {
         UserEntity user = userRepository.findByUsername(username)
-                .orElseThrow(() -> new RuntimeException("用户不存在"));
+                .orElseThrow(() -> new IllegalArgumentException("用户名或密码错误"));
 
         if (!passwordEncoder.matches(password, user.getPassword())) {
-            throw new RuntimeException("密码错误");
+            throw new IllegalArgumentException("用户名或密码错误");
         }
 
         log.info("[Auth] 用户登录成功: {}", username);
@@ -85,15 +94,11 @@ public class JwtService {
      * 验证 Token 并返回用户名
      */
     public String validateToken(String token) {
-        try {
-            Claims claims = Jwts.parser()
-                    .verifyWith(secretKey)
-                    .build()
-                    .parseSignedClaims(token)
-                    .getPayload();
-            return claims.getSubject();
-        } catch (Exception e) {
-            throw new RuntimeException("Token 无效: " + e.getMessage());
-        }
+        Claims claims = Jwts.parser()
+                .verifyWith(secretKey)
+                .build()
+                .parseSignedClaims(token)
+                .getPayload();
+        return claims.getSubject();
     }
 }

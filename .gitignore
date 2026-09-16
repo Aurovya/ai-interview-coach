@@ -32,6 +32,9 @@ yarn-error.log*
 Thumbs.db
 
 # Local overrides
+.env.production
+.env.production.*
+!.env.production.example
 *.local
 
 # Real personal data & local dev artifacts (do NOT commit)
@@ -42,4 +45,3 @@ docker-compose.override.yml
 start-backend.ps1
 start-frontend.ps1
 **/offline_bm25_baseline.md
-

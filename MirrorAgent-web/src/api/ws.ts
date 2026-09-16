@@ -4,15 +4,18 @@ export class WSClient {
   private ws: WebSocket | null = null
   private onMessage: (msg: ServerMessage) => void
   private onStatusChange: (connected: boolean) => void
+  private onAuthFailure: () => void
   private reconnectTimer: number | null = null
   private token: string | null = null
 
   constructor(
     onMessage: (msg: ServerMessage) => void,
     onStatusChange: (connected: boolean) => void,
+    onAuthFailure: () => void = () => {},
   ) {
     this.onMessage = onMessage
     this.onStatusChange = onStatusChange
+    this.onAuthFailure = onAuthFailure
   }
 
   connect(token?: string) {
@@ -20,12 +23,15 @@ export class WSClient {
       this.token = token
     }
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const params = this.token ? `?token=${encodeURIComponent(this.token)}` : ''
-    const url = `${protocol}//${window.location.host}/ws${params}`
+    const url = `${protocol}//${window.location.host}/ws`
     this.ws = new WebSocket(url)
 
     this.ws.onopen = () => {
       this.onStatusChange(true)
+      // 认证帧在 WebSocket 建连后发送，避免 JWT 出现在 URL、代理日志和浏览器历史中。
+      if (this.token) {
+        this.ws?.send(JSON.stringify({ type: 'auth', content: this.token }))
+      }
       if (this.reconnectTimer) {
         clearTimeout(this.reconnectTimer)
         this.reconnectTimer = null
@@ -37,8 +43,13 @@ export class WSClient {
       this.onMessage(msg)
     }
 
-    this.ws.onclose = () => {
+    this.ws.onclose = (event) => {
       this.onStatusChange(false)
+      if (event.code === 1008) {
+        this.token = null
+        this.onAuthFailure()
+        return
+      }
       // 有 token 才自动重连（已登录状态）
       if (this.token) {
         this.reconnectTimer = window.setTimeout(() => this.connect(), 3000)

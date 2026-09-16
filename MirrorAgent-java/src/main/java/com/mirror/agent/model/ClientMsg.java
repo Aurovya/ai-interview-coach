@@ -13,7 +13,7 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor
 @AllArgsConstructor
 public class ClientMsg {
-    private String type;        // chat / start_interview / answer / upload_questions / quit_interview
+    private String type;        // auth / chat / start_interview / answer / upload_questions / quit_interview
     private String content;
     private String jd;
     private String resume;

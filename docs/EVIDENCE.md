@@ -10,6 +10,8 @@
 | 能力画像 | `MirrorAgent-java/src/main/java/com/mirror/agent/controller/ProfileController.java` | 当前用户画像摘要查询 |
 | 面试历史 | `MirrorAgent-java/src/main/java/com/mirror/agent/controller/HistoryController.java` | 历史列表、会话详情、题目复盘 |
 | 复习计划 | `MirrorAgent-java/src/main/java/com/mirror/agent/controller/ReviewController.java` | 今日复习、复习项查询、导入和评分 |
+| 模型用量 | `MirrorAgent-java/src/main/java/com/mirror/agent/controller/UsageController.java` | Token、耗时与预估费用汇总 |
+| 商业化 | `MirrorAgent-java/src/main/java/com/mirror/agent/controller/BillingController.java` | 套餐、订单、钱包、模拟支付和人工核销 |
 
 ## 2. 数据一致性与用户隔离
 
@@ -18,15 +20,26 @@
 - 画像默认先写 MySQL，再更新 Redis；Redis 写失败时清理陈旧缓存且不阻断主流程。
 - Redis 未命中时回源 MySQL 并回填，画像缓存 TTL 为 2 小时。
 - 画像、会话和题库查询均按 `userId` 限制数据范围。
+- Flyway `V1__baseline_schema.sql` 管理 MySQL 表结构，Hibernate 仅校验实体，不再执行 `ddl-auto=update`。
 
-## 3. Agent 编排与检索
+## 3. 生产安全与并发
+
+- `JwtAuthenticationFilter` 统一解析 Bearer Token，除注册、登录、健康检查和 WebSocket 握手外，REST 接口默认要求认证。
+- WebSocket 连接建立后通过 `auth` 消息提交 JWT，不再把 Token 放入 URL；认证超时或失败会以 `1008` 关闭连接。
+- CORS 和 WebSocket Origin 改为环境变量白名单。
+- 面试与题库解析使用有界线程池，队列满时快速返回“请求较多”，避免无界线程导致 OOM。
+- 上传扩展名、上传大小、WebSocket 文本消息大小和空闲时间均可配置。
+- ChatModel Observation 记录每次调用的真实 Token、耗时、模型和可配置费用，面试图节点与异步任务均绑定用户上下文。
+- Redis 原子计数限制单账号每日面试场次，`DAILY_INTERVIEW_LIMIT=0` 时关闭限制。
+
+## 4. Agent 编排与检索
 
 - `StateGraph` 编排 JD 分析、简历匹配、出题、面试、评估和复习流程。
 - 检索链路包含 Milvus 向量召回、BM25 关键词召回、去重、重排和 RRF 融合。
-- WebSocket 每路使用独立阻塞队列和线程池，隔离多会话任务。
+- WebSocket 每路使用独立阻塞队列，通过有界专用线程池隔离多会话任务。
 - 模型异常或低置信度场景具有模板降级与人工复盘路径。
 
-## 4. 测试与 CI
+## 5. 测试与 CI
 
 - CI：`.github/workflows/ci.yml`
 - 后端测试：`cd MirrorAgent-java && mvn -B -ntp test`
@@ -38,7 +51,7 @@
 - 健康检查：`/health` 提供存活探针，`/actuator/health` 汇总数据库与 Redis 状态。
 - 离线检索报告：`MirrorAgent-java/data/eval/reports/`。
 
-## 5. 数据边界
+## 6. 数据边界
 
 - RAG 指标来自小规模人工标注集，属于离线评测，不代表线上效果。
 - MRR 受候选集和样本规模影响，不作为主要效果指标。
