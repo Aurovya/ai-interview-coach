@@ -35,7 +35,7 @@
 ## 4. Agent 编排与检索
 
 - `StateGraph` 编排 JD 分析、简历匹配、出题、面试、评估和复习流程。
-- 检索链路包含 Milvus 向量召回、BM25 关键词召回、去重、重排和 RRF 融合。
+- 基础题出题时，[Orchestrator](../MirrorAgent-java/src/main/java/com/mirror/agent/graph/Orchestrator.java) 依次调用 Milvus 和 BM25，按文档 ID 去重后交给 [Reranker](../MirrorAgent-java/src/main/java/com/mirror/agent/rag/Reranker.java) 排序，取首条候选题。当前流程未调用 RRF 融合器。
 - WebSocket 每路使用独立阻塞队列，通过有界专用线程池隔离多会话任务。
 - 模型异常或低置信度场景具有模板降级与人工复盘路径。
 

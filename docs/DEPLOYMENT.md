@@ -43,7 +43,7 @@ sudo ufw status
 
 ```bash
 cd /opt
-sudo git clone https://github.com/aroura-dev/ai-interview-coach.git
+sudo git clone https://github.com/Aurovya/ai-interview-coach.git
 cd ai-interview-coach/MirrorAgent-java
 cp .env.production.example .env.production
 chmod 600 .env.production

@@ -30,7 +30,7 @@ Agent 编排层（Spring AI Alibaba Graph / StateGraph，DAG 串联）
   ┌────────────────────┬────────────────────┬───────────────────┐
   │ RAG 多路召回         │ 记忆系统            │ Skill / 工具       │
   │ Milvus 向量 + BM25   │ 短期滑窗 + 长期画像  │ 4 个内置 Skill     │
-  │ 去重合并 + LLM 重排  │ Redis + MySQL       │ GitHub / 网页抓取  │
+  │ 去重合并 + 可选重排  │ Redis + MySQL       │ GitHub / 网页抓取  │
   └────────────────────┴────────────────────┴───────────────────┘
       │
       ▼
@@ -46,7 +46,7 @@ Agent 编排层（Spring AI Alibaba Graph / StateGraph，DAG 串联）
 ## 核心特性
 
 - **多 Agent 协作**：7 个专职 Agent（聊天 + JD 分析 / 简历匹配 / 出题规划 / 面试官 / 评估 / 复习规划）通过 Spring AI Alibaba Graph 的 StateGraph 编排成有向图，由中心编排器按固定流程串联，流程确定、各 Agent 可独立调优。
-- **RAG 多路召回**：Milvus 向量检索（text-embedding-v3，1024 维，COSINE）+ 自研内存 BM25 关键词检索双路并行，结果按文档 ID 去重合并后交由 LLM 做**全量重排**取题；并实现 RRF（k=60）融合器作为备选方案。
+- **RAG 多路召回**：基础题依次通过 Milvus 向量检索和内存 BM25 关键词检索召回候选题，按文档 ID 去重后默认使用 Cross-Encoder（`gte-rerank-v2`）重排，取首条候选题。可将 `RERANKER_TYPE` 设为 `llm` 使用大模型重排，或设为 `none` 保留原顺序。没有候选题时由大模型出题。
 - **RAG 离线评估**：基于人工标注数据集计算 Recall@K / MRR，支撑 TopK、分词等参数的 A/B 对比；另实现基于 LLM 的三维质量评估（忠实度 / 相关性 / 完整性）。
 - **动态难度调节**：出题阶段预生成按难度分档铺满的候选题池，面试时由阶段调度器按 basic → experience → design 三阶段从候选池自适应取题，连续答对升一档、连续答错降一档。
 - **Agent 记忆系统**：短期对话记忆（20 条滑动窗口）+ 长期用户画像与薄弱点追踪（得分 <60 记录 / ≥80 移除 / 30 天淘汰），Redis 缓存热数据 + MySQL 持久化，Cache-Aside 统一管理。
@@ -94,8 +94,8 @@ MirrorAgent-java/
 │   │   ├── MilvusStore.java            #   Milvus 向量检索（按用户隔离）
 │   │   ├── BM25Retriever.java          #   BM25 内存倒排索引
 │   │   ├── BM25Manager.java            #   按用户管理 BM25 实例
-│   │   ├── Reranker.java               #   LLM 全量重排
-│   │   ├── RRFusion.java               #   RRF 融合器（备用）
+│   │   ├── Reranker.java               #   按配置选择重排策略，默认使用 Cross-Encoder
+│   │   ├── RRFusion.java               #   RRF 融合器（未接入面试出题流程）
 │   │   └── eval/                       #   离线评估（Recall@K / MRR / 三维质量评估）
 │   ├── memory/                          # 记忆系统
 │   │   ├── ShortTermMemory.java        #   短期记忆（滑动窗口）
@@ -303,7 +303,7 @@ LLM 输出的偶发格式异常，重试即可；频繁出现可在 `.env` 中�
                    │  出题规划（两阶段）        │
                    │  Phase1 规划方向 + 分档题池 │ ◀── Milvus 向量检索
                    │  Phase2 RAG 检索 / LLM 出题 │ ◀── BM25 关键词检索
-                   └──────────┬───────────────┘   去重合并 + LLM 全量重排
+                   └──────────┬───────────────┘   按 ID 去重，默认使用 Cross-Encoder 重排
                           │
                           ▼
                    ┌──────────────┐
